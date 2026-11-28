@@ -1070,6 +1070,8 @@ pub(crate) struct Frame {
     pub(crate) next_inspector_instance_ids: FxHashMap<Rc<crate::InspectorElementPath>, usize>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    pub(crate) inspector_tree: Vec<crate::InspectorTreeNode>,
     pub(crate) tab_stops: TabStopMap,
 }
 
@@ -1129,6 +1131,8 @@ impl Frame {
 
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector_hitboxes: FxHashMap::default(),
+            #[cfg(any(feature = "inspector", debug_assertions))]
+            inspector_tree: Vec::new(),
             tab_stops: TabStopMap::default(),
         }
     }
@@ -1158,6 +1162,7 @@ impl Frame {
         {
             self.next_inspector_instance_ids.clear();
             self.inspector_hitboxes.clear();
+            self.inspector_tree.clear();
         }
     }
 
@@ -1320,6 +1325,12 @@ pub struct Window {
     captured_hitbox: Option<HitboxId>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     inspector: Option<Entity<Inspector>>,
+    /// The inspector tree's nodes being prepainted, innermost last.
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    inspector_tree_stack: Vec<usize>,
+    /// Bounds the inspector draws attention to, besides the hovered element.
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    inspector_highlight: Option<Bounds<Pixels>>,
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
     pub(crate) a11y: A11y,
@@ -2515,6 +2526,10 @@ impl Window {
             captured_hitbox: None,
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector: None,
+            #[cfg(any(feature = "inspector", debug_assertions))]
+            inspector_tree_stack: Vec::new(),
+            #[cfg(any(feature = "inspector", debug_assertions))]
+            inspector_highlight: None,
             #[cfg(feature = "profiler")]
             debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
             a11y: A11y::new(
@@ -7753,10 +7768,59 @@ impl Window {
                 self.rendered_frame.inspector_hitboxes = FxHashMap::default();
                 self.next_frame.next_inspector_instance_ids = FxHashMap::default();
                 self.next_frame.inspector_hitboxes = FxHashMap::default();
+                self.rendered_frame.inspector_tree = Vec::new();
+                self.next_frame.inspector_tree = Vec::new();
+                self.inspector_highlight = None;
                 None
             }
         };
         self.refresh();
+    }
+
+    /// The elements of the last frame drawn, each after its parent; empty while the inspector
+    /// is closed. Elements whose prepaint was reused from an earlier frame are left out.
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    pub fn inspector_tree(&self) -> &[crate::InspectorTreeNode] {
+        &self.rendered_frame.inspector_tree
+    }
+
+    /// Selects `id` in the inspector, as a click on it while picking would.
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    pub fn select_inspector_element(&mut self, id: crate::InspectorElementId, cx: &mut App) {
+        let Some(inspector) = self.inspector.clone() else {
+            return;
+        };
+        inspector.update(cx, |inspector, _cx| inspector.select(id, self));
+    }
+
+    /// Draws `bounds` the way the inspector draws the element under the pointer, or nothing.
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    pub fn set_inspector_highlight(&mut self, bounds: Option<Bounds<Pixels>>) {
+        if self.inspector_highlight != bounds {
+            self.inspector_highlight = bounds;
+            self.refresh();
+        }
+    }
+
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    pub(crate) fn push_inspector_tree_node(
+        &mut self,
+        id: &crate::InspectorElementId,
+        bounds: Bounds<Pixels>,
+    ) {
+        let parent = self.inspector_tree_stack.last().copied();
+        let index = self.next_frame.inspector_tree.len();
+        self.next_frame.inspector_tree.push(crate::InspectorTreeNode {
+            id: id.clone(),
+            parent,
+            bounds,
+        });
+        self.inspector_tree_stack.push(index);
+    }
+
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    pub(crate) fn pop_inspector_tree_node(&mut self) {
+        self.inspector_tree_stack.pop();
     }
 
     /// Returns true if the window is in inspector mode.
@@ -7857,6 +7921,11 @@ impl Window {
 
     #[cfg(any(feature = "inspector", debug_assertions))]
     fn paint_inspector_hitbox(&mut self, cx: &App) {
+        if self.inspector.is_some()
+            && let Some(bounds) = self.inspector_highlight
+        {
+            self.paint_quad(crate::fill(bounds, crate::rgba(0x61afef4d)));
+        }
         if let Some(inspector) = self.inspector.as_ref() {
             let inspector = inspector.read(cx);
             if let Some((hitbox_id, _)) = self.hovered_inspector_hitbox(inspector, &self.next_frame)

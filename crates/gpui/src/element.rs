@@ -476,6 +476,13 @@ impl<E: Element> Drawable<E> {
                     }
                 }
 
+                // The element's children prepaint inside its own prepaint, so they land
+                // under it in the inspector's tree.
+                #[cfg(any(feature = "inspector", debug_assertions))]
+                if let Some(inspector_id) = inspector_id.as_ref() {
+                    window.push_inspector_tree_node(inspector_id, bounds);
+                }
+
                 let node_id = window.next_frame.dispatch_tree.push_node();
                 let mut prepaint = self.element.prepaint(
                     global_id.as_ref(),
@@ -486,6 +493,11 @@ impl<E: Element> Drawable<E> {
                     cx,
                 );
                 window.next_frame.dispatch_tree.pop_node();
+
+                #[cfg(any(feature = "inspector", debug_assertions))]
+                if inspector_id.is_some() {
+                    window.pop_inspector_tree_node();
+                }
 
                 if pushed_a11y_node {
                     if let Some(global_id) = global_id.as_ref() {

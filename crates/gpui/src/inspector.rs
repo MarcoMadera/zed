@@ -36,6 +36,19 @@ mod conditional {
         pub source_location: &'static std::panic::Location<'static>,
     }
 
+    /// An element of the last frame drawn while the inspector was open; see
+    /// [`Window::inspector_tree`].
+    #[derive(Debug, Clone)]
+    pub struct InspectorTreeNode {
+        /// The element, as the inspector selects it.
+        pub id: InspectorElementId,
+        /// The index of the nearest inspectable ancestor in the tree; `None` for a root (the
+        /// window's root view, or a deferred element).
+        pub parent: Option<usize>,
+        /// Where the element was laid out, in window coordinates.
+        pub bounds: crate::Bounds<crate::Pixels>,
+    }
+
     impl Clone for InspectorElementPath {
         fn clone(&self) -> Self {
             Self {
