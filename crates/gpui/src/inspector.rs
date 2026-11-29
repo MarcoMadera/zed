@@ -22,7 +22,7 @@ pub use conditional::*;
 mod conditional {
     use super::*;
     use crate::{AnyElement, App, Context, Empty, IntoElement, Render, Window};
-    use collections::{FxHashMap, TypeIdHashMap, hash_map::Entry};
+    use collections::{FxHashMap, FxHashSet, TypeIdHashMap, hash_map::Entry};
     use std::any::{Any, TypeId};
 
     /// `GlobalElementId` qualified by source location of element construction.
@@ -72,6 +72,11 @@ mod conditional {
     /// in picking mode.
     pub struct Inspector {
         active_element: Option<InspectedElement>,
+        /// Elements whose states outlive their selection (see
+        /// [`Inspector::keep_element_state`]).
+        keep: FxHashSet<InspectorElementId>,
+        /// The states of kept elements while another one is active.
+        kept: FxHashMap<InspectorElementId, InspectedElement>,
         pub(crate) pick_depth: Option<f32>,
         renderers: TypeIdHashMap<InspectorElementRenderer>,
     }
@@ -94,6 +99,8 @@ mod conditional {
         pub(crate) fn new() -> Self {
             Self {
                 active_element: None,
+                keep: FxHashSet::default(),
+                kept: FxHashMap::default(),
                 pick_depth: Some(0.0),
                 renderers: TypeIdHashMap::default(),
             }
@@ -120,7 +127,15 @@ mod conditional {
         ) -> bool {
             let changed = Some(&id) != self.active_element_id();
             if changed {
-                self.active_element = Some(InspectedElement::new(id));
+                let next = self
+                    .kept
+                    .remove(&id)
+                    .unwrap_or_else(|| InspectedElement::new(id));
+                if let Some(previous) = self.active_element.replace(next)
+                    && self.keep.contains(&previous.id)
+                {
+                    self.kept.insert(previous.id.clone(), previous);
+                }
                 window.refresh();
             }
             changed
@@ -131,12 +146,55 @@ mod conditional {
             self.active_element.as_ref().map(|e| &e.id)
         }
 
-        pub(crate) fn with_active_element_state<T: 'static, R>(
+        /// Keeps `id`'s states (a style edited through them) when another element becomes
+        /// active: they go on applying to it until it is reset or the inspector closes.
+        pub fn keep_element_state(&mut self, id: InspectorElementId) {
+            self.keep.insert(id);
+        }
+
+        /// Whether `id`'s states are kept.
+        pub fn is_element_state_kept(&self, id: &InspectorElementId) -> bool {
+            self.keep.contains(id)
+        }
+
+        /// Drops `id`'s states, so it draws as it was built.
+        pub fn reset_element_state(&mut self, id: &InspectorElementId, window: &mut Window) {
+            self.keep.remove(id);
+            self.kept.remove(id);
+            if let Some(active) = self.active_element.as_mut()
+                && active.id == *id
+            {
+                active.states.clear();
+            }
+            window.refresh();
+        }
+
+        /// Drops every element's states, so they all draw as they were built.
+        pub fn reset_all_element_states(&mut self, window: &mut Window) {
+            self.keep.clear();
+            self.kept.clear();
+            if let Some(active) = self.active_element.as_mut() {
+                active.states.clear();
+            }
+            window.refresh();
+        }
+
+        /// Whether `id` has states: it is active, or kept.
+        pub(crate) fn has_element_state(&self, id: &InspectorElementId) -> bool {
+            self.active_element_id() == Some(id) || self.kept.contains_key(id)
+        }
+
+        pub(crate) fn with_element_state<T: 'static, R>(
             &mut self,
+            id: &InspectorElementId,
             window: &mut Window,
             f: impl FnOnce(&mut Option<T>, &mut Window) -> R,
         ) -> R {
-            let Some(active_element) = &mut self.active_element else {
+            let element = match &mut self.active_element {
+                Some(active) if active.id == *id => Some(active),
+                _ => self.kept.get_mut(id),
+            };
+            let Some(active_element) = element else {
                 return f(&mut None, window);
             };
 

@@ -7844,12 +7844,12 @@ impl Window {
     ) -> Option<R> {
         let inspector_id = inspector_id?;
         let inspector = self.inspector.as_ref()?;
-        if inspector.read(cx).active_element_id() != Some(inspector_id) {
+        if !inspector.read(cx).has_element_state(inspector_id) {
             return None;
         }
         let inspector = inspector.clone();
         Some(inspector.update(cx, |inspector, _cx| {
-            inspector.with_active_element_state(self, f)
+            inspector.with_element_state(inspector_id, self, f)
         }))
     }
 
