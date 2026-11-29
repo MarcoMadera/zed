@@ -93,7 +93,9 @@ impl WindowsWindowInner {
             // whichever window was active before the click. If that handler consumes the
             // press, `DefWindowProc` never sees it, so the window is never activated at all.
             // So, let's eagerly activate the window.
-            WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
+            // A window made never to activate (`WS_EX_NOACTIVATE`, an overlay that leaves the
+            // keyboard where it is) answers `MA_NOACTIVATE` instead; its clicks still arrive.
+            WM_MOUSEACTIVATE => Some(mouse_activation(handle)),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
@@ -1853,5 +1855,16 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+/// The answer to `WM_MOUSEACTIVATE` for `handle`: see its arm in `handle_msg`.
+fn mouse_activation(handle: HWND) -> isize {
+    // SAFETY: `handle` is the window whose message is being handled.
+    let ex_style = unsafe { get_window_long(handle, GWL_EXSTYLE) };
+    if ex_style & WS_EX_NOACTIVATE.0 as isize != 0 {
+        MA_NOACTIVATE as isize
+    } else {
+        MA_ACTIVATE as isize
     }
 }
