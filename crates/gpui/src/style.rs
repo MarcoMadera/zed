@@ -20,10 +20,23 @@ use serde::{Deserialize, Serialize};
 /// If a parent element has this style set on it, then this struct will be set as a global in
 /// GPUI.
 #[cfg(debug_assertions)]
-pub struct DebugBelow;
+#[derive(Default)]
+pub struct DebugBelow {
+    /// How deep below the element with `debug_below` painting is, which picks the outline's
+    /// color.
+    depth: usize,
+}
 
 #[cfg(debug_assertions)]
 impl crate::Global for DebugBelow {}
+
+/// The outline color for an element `depth` levels below the one with `debug_below`: hues a
+/// golden angle apart, so neighboring levels never look alike.
+#[cfg(debug_assertions)]
+fn debug_outline_color(depth: usize) -> Hsla {
+    const GOLDEN: f32 = 0.618_034;
+    crate::hsla((depth as f32 * GOLDEN).fract(), 0.85, 0.6, 1.0)
+}
 
 /// How to fit the image into the bounds of the element.
 pub enum ObjectFit {
@@ -694,11 +707,14 @@ impl Style {
     ) {
         #[cfg(debug_assertions)]
         if self.debug_below {
-            cx.set_global(DebugBelow)
+            cx.set_global(DebugBelow::default())
         }
 
         #[cfg(debug_assertions)]
-        if self.debug || cx.has_global::<DebugBelow>() {
+        if let Some(below) = cx.try_global::<DebugBelow>() {
+            let color = debug_outline_color(below.depth);
+            window.paint_quad(crate::outline(bounds, color, BorderStyle::default()));
+        } else if self.debug {
             window.paint_quad(crate::outline(bounds, crate::red(), BorderStyle::default()));
         }
 
@@ -739,7 +755,19 @@ impl Style {
 
         window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
 
+        // The children paint a level deeper.
+        #[cfg(debug_assertions)]
+        if cx.has_global::<DebugBelow>() {
+            cx.global_mut::<DebugBelow>().depth += 1;
+        }
+
         continuation(window, cx);
+
+        #[cfg(debug_assertions)]
+        if cx.has_global::<DebugBelow>() {
+            let below = cx.global_mut::<DebugBelow>();
+            below.depth = below.depth.saturating_sub(1);
+        }
 
         if self.is_border_visible() {
             let border_widths = self.border_widths.to_pixels(rem_size);
