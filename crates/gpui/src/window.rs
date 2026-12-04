@@ -6277,6 +6277,10 @@ impl Window {
                 PlatformInput::MousePressure(mouse_pressure)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                // Where the pointer is now, outside the window: the next hit test must not
+                // find what was under it last. The event's own position can still be
+                // inside.
+                self.mouse_position = self.platform_window.mouse_position();
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }
