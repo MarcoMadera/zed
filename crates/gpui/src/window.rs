@@ -3474,8 +3474,7 @@ impl Window {
         self.platform_window.set_traffic_light_position(position);
     }
 
-    /// Shows or hides the native macOS titlebar, including the traffic light buttons.
-    #[cfg(target_os = "macos")]
+    /// Shows or hides the native titlebar (including macOS traffic light buttons), where supported.
     pub fn set_native_titlebar_visibility(&self, visible: bool) {
         self.platform_window.set_native_titlebar_visibility(visible);
     }
