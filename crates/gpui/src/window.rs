@@ -4689,7 +4689,7 @@ impl Window {
     /// position wants this: rounding turns a smooth path into whole-pixel steps. Text is placed at
     /// subpixel positions either way; only an edge that falls between pixels softens. Elements
     /// styled with [`Styled::pixel_snap`](crate::Styled::pixel_snap) set this for themselves.
-    /// This method should only be called during the prepaint or paint phase of element drawing.
+    /// This method should only be called during request_layout, prepaint, or paint.
     pub fn with_pixel_snapping<R>(&mut self, snap: bool, f: impl FnOnce(&mut Self) -> R) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
 
@@ -5869,9 +5869,13 @@ impl Window {
         let rem_size = self.rem_size();
         let scale_factor = self.scale_factor();
         let scope = self.element_id_stack.hash();
+        let mut style = style.clone();
+        if style.pixel_snap.is_none() {
+            style.pixel_snap = Some(self.pixel_snapping);
+        }
         self.layout_engine.as_mut().unwrap().request_keyed_measure(
             scope,
-            style,
+            &style,
             rem_size,
             scale_factor,
             key,

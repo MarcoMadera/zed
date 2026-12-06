@@ -606,6 +606,7 @@ pub(crate) struct TextMeasure {
     text_style: TextStyle,
     font_size: Pixels,
     line_height: Pixels,
+    pixel_snapping: bool,
     scale_factor: f32,
     font_generation: usize,
     element_state: TextLayout,
@@ -618,6 +619,7 @@ impl TextMeasure {
         if self.text != previous.text
             || self.font_size != previous.font_size
             || self.line_height != previous.line_height
+            || self.pixel_snapping != previous.pixel_snapping
             || self.scale_factor != previous.scale_factor
             || self.font_generation != previous.font_generation
             || self.runs != previous.runs
@@ -666,6 +668,7 @@ impl TextMeasure {
             text_style,
             font_size,
             line_height,
+            pixel_snapping,
             element_state,
             ..
         } = self;
@@ -769,7 +772,12 @@ impl TextMeasure {
         for line in &lines {
             let line_size = line.size(line_height);
             size.height += line_size.height;
-            size.width = size.width.max(line_size.width).ceil();
+            let width = if *pixel_snapping {
+                line_size.width.ceil()
+            } else {
+                line_size.width
+            };
+            size.width = size.width.max(width);
         }
         if final_layout || element_state.0.borrow().is_none() {
             element_state.0.borrow_mut().replace(TextLayoutInner {
@@ -832,11 +840,14 @@ impl TextLayout {
     ) -> TextMeasure {
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        let line_height = window.pixel_snap(
-            text_style
-                .line_height
-                .to_pixels(font_size.into(), window.rem_size()),
-        );
+        let line_height = text_style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size());
+        let line_height = if window.pixel_snapping {
+            window.pixel_snap(line_height)
+        } else {
+            line_height
+        };
 
         let runs = if let Some(runs) = runs {
             runs
@@ -849,6 +860,7 @@ impl TextLayout {
             text_style,
             font_size,
             line_height,
+            pixel_snapping: window.pixel_snapping,
             scale_factor: window.scale_factor(),
             font_generation: window.text_system().font_generation(),
             element_state: self.clone(),

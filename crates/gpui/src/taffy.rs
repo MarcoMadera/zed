@@ -145,6 +145,8 @@ pub struct TaffyLayoutEngine {
     /// For each node laid out off the grid, how far its subtree was shifted as one so the
     /// outermost such node's origin lands on a device pixel.
     grid_shifts: FxHashMap<LayoutId, Point<f32>>,
+    /// Whether each measured node's result should be rounded up to device pixels.
+    measure_pixel_snapping: FxHashMap<LayoutId, bool>,
     computed_layouts: FxHashSet<LayoutId>,
     layout_bounds_scratch_space: Vec<LayoutId>,
 }
@@ -200,6 +202,7 @@ impl TaffyLayoutEngine {
             absolute_layout_bounds: FxHashMap::default(),
             absolute_outer_origins: FxHashMap::default(),
             grid_shifts: FxHashMap::default(),
+            measure_pixel_snapping: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
         }
@@ -214,6 +217,7 @@ impl TaffyLayoutEngine {
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
         self.grid_shifts.clear();
+        self.measure_pixel_snapping.clear();
         self.computed_layouts.clear();
     }
 
@@ -243,6 +247,7 @@ impl TaffyLayoutEngine {
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
         self.grid_shifts.clear();
+        self.measure_pixel_snapping.clear();
         self.computed_layouts.clear();
     }
 
@@ -285,6 +290,8 @@ impl TaffyLayoutEngine {
             + 'static,
     {
         let id = self.acquire_node(scope, style, rem_size, scale_factor, &[]);
+        self.measure_pixel_snapping
+            .insert(id, style.pixel_snap.unwrap_or(true));
         let key_id = node_key(id);
         // A measure that measures the same as the node's previous one keeps the sizes
         // Taffy cached from it; any other must invalidate them. Updating a same-type
@@ -519,11 +526,16 @@ impl TaffyLayoutEngine {
         );
 
         let contexts = &mut self.contexts;
+        let measure_pixel_snapping = &self.measure_pixel_snapping;
         self.taffy
             .compute_layout_with_measure(
                 id.into(),
                 available_space.into(),
                 |input, id, _, style| {
+                    let snap = measure_pixel_snapping
+                        .get(&LayoutId::from(id))
+                        .copied()
+                        .unwrap_or(true);
                     let node_context = contexts.get_mut(node_key(id));
                     taffy::compute_leaf_layout(
                         input,
@@ -560,7 +572,7 @@ impl TaffyLayoutEngine {
                                 window,
                                 cx,
                             );
-                            snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
+                            measured_size_to_device_pixels(measured_size, scale_factor, snap).into()
                         },
                     )
                 },
@@ -757,8 +769,15 @@ impl From<LayoutId> for NodeId {
     }
 }
 
-fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+fn measured_size_to_device_pixels(
+    size: Size<Pixels>,
+    scale_factor: f32,
+    pixel_snapping: bool,
+) -> Size<f32> {
+    size.map(|dimension| match pixel_snapping {
+        true => ceil_to_device_pixel(dimension.0.max(0.0), scale_factor),
+        false => dimension.0.max(0.0) * scale_factor,
+    })
 }
 
 fn border_widths_to_taffy(
