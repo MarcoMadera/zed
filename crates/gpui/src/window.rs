@@ -1258,6 +1258,8 @@ pub struct Window {
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
+    /// Whether element offsets and painted primitives land on the device pixel grid.
+    pub(crate) pixel_snapping: bool,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -2467,6 +2469,7 @@ impl Window {
             text_style_stack: Vec::new(),
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
+            pixel_snapping: true,
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
@@ -3722,6 +3725,9 @@ impl Window {
     #[inline]
     fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
+        if !self.pixel_snapping {
+            return bounds.scale(scale_factor);
+        }
         let left = round_to_device_pixel(bounds.left().0, scale_factor);
         let top = round_to_device_pixel(bounds.top().0, scale_factor);
         let right = round_to_device_pixel(bounds.right().0, scale_factor).max(left);
@@ -4678,6 +4684,21 @@ impl Window {
         result
     }
 
+    /// Lays a subtree out and paints it at the exact positions it was given, instead of rounding
+    /// positions and painted bounds to the device pixel grid. An element that animates its own
+    /// position wants this: rounding turns a smooth path into whole-pixel steps. Text is placed at
+    /// subpixel positions either way; only an edge that falls between pixels softens. Elements
+    /// styled with [`Styled::pixel_snap`](crate::Styled::pixel_snap) set this for themselves.
+    /// This method should only be called during the prepaint or paint phase of element drawing.
+    pub fn with_pixel_snapping<R>(&mut self, snap: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+
+        let was = std::mem::replace(&mut self.pixel_snapping, snap);
+        let result = f(self);
+        self.pixel_snapping = was;
+        result
+    }
+
     pub(crate) fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
@@ -5554,7 +5575,10 @@ impl Window {
                 .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
         };
         let final_bounds = svg_bounds
-            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
+            .map_origin(|value| match self.pixel_snapping {
+                true => ScaledPixels(round_half_toward_zero(value.0)),
+                false => value,
+            })
             .map_size(|size| size.ceil());
 
         let sprite = MonochromeSprite {
@@ -5900,8 +5924,11 @@ impl Window {
             .unwrap()
             .layout_bounds(layout_id, scale_factor)
             .map(Into::into);
-        let snapped_offset = self.pixel_snap_point(self.element_offset());
-        bounds.origin += snapped_offset;
+        let offset = self.element_offset();
+        bounds.origin += match self.pixel_snapping {
+            true => self.pixel_snap_point(offset),
+            false => offset,
+        };
         bounds
     }
 

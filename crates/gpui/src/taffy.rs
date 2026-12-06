@@ -142,6 +142,9 @@ pub struct TaffyLayoutEngine {
     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
     /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
+    /// For each node laid out off the grid, how far its subtree was shifted as one so the
+    /// outermost such node's origin lands on a device pixel.
+    grid_shifts: FxHashMap<LayoutId, Point<f32>>,
     computed_layouts: FxHashSet<LayoutId>,
     layout_bounds_scratch_space: Vec<LayoutId>,
 }
@@ -196,6 +199,7 @@ impl TaffyLayoutEngine {
             cache: LayoutCache::default(),
             absolute_layout_bounds: FxHashMap::default(),
             absolute_outer_origins: FxHashMap::default(),
+            grid_shifts: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
         }
@@ -209,6 +213,7 @@ impl TaffyLayoutEngine {
         self.cache = LayoutCache::default();
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
+        self.grid_shifts.clear();
         self.computed_layouts.clear();
     }
 
@@ -237,6 +242,7 @@ impl TaffyLayoutEngine {
             .evict_unrequested(&mut self.taffy, &mut self.contexts);
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();
+        self.grid_shifts.clear();
         self.computed_layouts.clear();
     }
 
@@ -390,14 +396,14 @@ impl TaffyLayoutEngine {
         if let Some(node) = self.cache.nodes.get_mut(node_key(id.0)) {
             node.stretched = true;
         }
+        let pixel_snap = self.cache.nodes[node_key(id.0)].style.pixel_snap;
+        let grid = Grid::new(scale_factor, pixel_snap);
         let mut style = style.clone();
         if stretch_width {
-            style.size.width =
-                taffy::style::Dimension::length(round_to_device_pixel(size.width.0, scale_factor));
+            style.size.width = taffy::style::Dimension::length(grid.place(size.width.0));
         }
         if stretch_height {
-            style.size.height =
-                taffy::style::Dimension::length(round_to_device_pixel(size.height.0, scale_factor));
+            style.size.height = taffy::style::Dimension::length(grid.place(size.height.0));
         }
         self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
     }
@@ -487,6 +493,7 @@ impl TaffyLayoutEngine {
             while let Some(id) = stack.pop() {
                 self.absolute_layout_bounds.remove(&id);
                 self.absolute_outer_origins.remove(&id);
+                self.grid_shifts.remove(&id);
                 stack.extend(
                     self.taffy
                         .children(id.into())
@@ -662,12 +669,25 @@ impl TaffyLayoutEngine {
             .insert(id, absolute_outer_origin);
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
-        let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_toward_zero),
-            absolute_far.map(round_half_toward_zero),
-        );
+        let parent_shift =
+            parent.and_then(|parent_id| self.grid_shifts.get(&LayoutId::from(parent_id)).copied());
+        let pixel_snap = self.cache.nodes[node_key(id.0)].style.pixel_snap;
+        let on_grid = pixel_snap.unwrap_or(parent_shift.is_none());
+        let device_bounds = if on_grid {
+            self.grid_shifts.remove(&id);
+            Bounds::from_corners(
+                absolute_outer_origin.map(round_half_toward_zero),
+                absolute_far.map(round_half_toward_zero),
+            )
+        } else {
+            let shift = parent_shift.unwrap_or_else(|| {
+                absolute_outer_origin.map(round_half_toward_zero) - absolute_outer_origin
+            });
+            self.grid_shifts.insert(id, shift);
+            Bounds::from_corners(absolute_outer_origin + shift, absolute_far + shift)
+        };
 
-        let bounds = (snapped_bounds / scale_factor).map(Pixels);
+        let bounds = (device_bounds / scale_factor).map(Pixels);
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
     }
@@ -760,8 +780,33 @@ fn border_widths_to_taffy(
     }
 }
 
+/// How authored lengths turn into device pixels: rounded onto the grid, or scaled with their
+/// fractions kept for a node that chose to leave it.
+#[derive(Clone, Copy)]
+struct Grid {
+    scale_factor: f32,
+    snap: bool,
+}
+
+impl Grid {
+    fn new(scale_factor: f32, snap: Option<bool>) -> Self {
+        Self {
+            scale_factor,
+            snap: snap != Some(false),
+        }
+    }
+
+    /// A logical length in device pixels.
+    fn place(self, logical: f32) -> f32 {
+        match self.snap {
+            true => round_to_device_pixel(logical, self.scale_factor),
+            false => logical * self.scale_factor,
+        }
+    }
+}
+
 trait ToTaffy<Output> {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> Output;
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> Output;
 }
 
 // Conversion reads the copied fields, not `Style`, so a field can't affect layout
@@ -797,6 +842,7 @@ macro_rules! layout_style {
 
 layout_style! {
     display: crate::Display,
+    pixel_snap: Option<bool>,
     overflow: Point<crate::Overflow>,
     scrollbar_width: AbsoluteLength,
     position: crate::Position,
@@ -828,7 +874,7 @@ impl LayoutStyle {
         use taffy::style_helpers::{fr, length, minmax, repeat};
 
         let rem_size = self.rem_size;
-        let scale_factor = self.scale_factor;
+        let grid = Grid::new(self.scale_factor, self.pixel_snap);
 
         fn to_grid_line(
             placement: &Range<crate::GridPlacement>,
@@ -873,24 +919,24 @@ impl LayoutStyle {
         taffy::style::Style {
             display: self.display.into(),
             overflow: self.overflow.into(),
-            scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
+            scrollbar_width: self.scrollbar_width.to_taffy(rem_size, grid),
             position: self.position.into(),
-            inset: self.inset.to_taffy(rem_size, scale_factor),
-            size: self.size.to_taffy(rem_size, scale_factor),
-            min_size: self.min_size.to_taffy(rem_size, scale_factor),
-            max_size: self.max_size.to_taffy(rem_size, scale_factor),
+            inset: self.inset.to_taffy(rem_size, grid),
+            size: self.size.to_taffy(rem_size, grid),
+            min_size: self.min_size.to_taffy(rem_size, grid),
+            max_size: self.max_size.to_taffy(rem_size, grid),
             aspect_ratio: self.aspect_ratio,
-            margin: self.margin.to_taffy(rem_size, scale_factor),
-            padding: self.padding.to_taffy(rem_size, scale_factor),
-            border: border_widths_to_taffy(&self.border_widths, rem_size, scale_factor),
+            margin: self.margin.to_taffy(rem_size, grid),
+            padding: self.padding.to_taffy(rem_size, grid),
+            border: border_widths_to_taffy(&self.border_widths, rem_size, grid.scale_factor),
             align_items: self.align_items.map(Into::into).unwrap_or_default(),
             align_self: self.align_self.map(|x| x.into()),
             align_content: self.align_content.map(Into::into).unwrap_or_default(),
             justify_content: self.justify_content.map(Into::into).unwrap_or_default(),
-            gap: self.gap.to_taffy(rem_size, scale_factor),
+            gap: self.gap.to_taffy(rem_size, grid),
             flex_direction: self.flex_direction.into(),
             flex_wrap: self.flex_wrap.into(),
-            flex_basis: self.flex_basis.to_taffy(rem_size, scale_factor),
+            flex_basis: self.flex_basis.to_taffy(rem_size, grid),
             flex_grow: self.flex_grow,
             flex_shrink: self.flex_shrink,
             grid_template_rows: to_grid_repeat(&self.grid_rows),
@@ -911,37 +957,33 @@ impl LayoutStyle {
 }
 
 impl ToTaffy<f32> for AbsoluteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> f32 {
-        round_to_device_pixel(self.to_pixels(rem_size).0, scale_factor)
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> f32 {
+        grid.place(self.to_pixels(rem_size).0)
     }
 }
 
 impl ToTaffy<taffy::style::LengthPercentageAuto> for Length {
-    fn to_taffy(
-        &self,
-        rem_size: Pixels,
-        scale_factor: f32,
-    ) -> taffy::prelude::LengthPercentageAuto {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::prelude::LengthPercentageAuto {
         match self {
-            Length::Definite(length) => length.to_taffy(rem_size, scale_factor),
+            Length::Definite(length) => length.to_taffy(rem_size, grid),
             Length::Auto => taffy::prelude::LengthPercentageAuto::auto(),
         }
     }
 }
 
 impl ToTaffy<taffy::style::Dimension> for Length {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::prelude::Dimension {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::prelude::Dimension {
         match self {
-            Length::Definite(length) => length.to_taffy(rem_size, scale_factor),
+            Length::Definite(length) => length.to_taffy(rem_size, grid),
             Length::Auto => taffy::prelude::Dimension::auto(),
         }
     }
 }
 
 impl ToTaffy<taffy::style::LengthPercentage> for DefiniteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::LengthPercentage {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::style::LengthPercentage {
         match self {
-            DefiniteLength::Absolute(length) => length.to_taffy(rem_size, scale_factor),
+            DefiniteLength::Absolute(length) => length.to_taffy(rem_size, grid),
             DefiniteLength::Fraction(fraction) => {
                 taffy::style::LengthPercentage::percent(*fraction)
             }
@@ -950,9 +992,9 @@ impl ToTaffy<taffy::style::LengthPercentage> for DefiniteLength {
 }
 
 impl ToTaffy<taffy::style::LengthPercentageAuto> for DefiniteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::LengthPercentageAuto {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::style::LengthPercentageAuto {
         match self {
-            DefiniteLength::Absolute(length) => length.to_taffy(rem_size, scale_factor),
+            DefiniteLength::Absolute(length) => length.to_taffy(rem_size, grid),
             DefiniteLength::Fraction(fraction) => {
                 taffy::style::LengthPercentageAuto::percent(*fraction)
             }
@@ -961,29 +1003,29 @@ impl ToTaffy<taffy::style::LengthPercentageAuto> for DefiniteLength {
 }
 
 impl ToTaffy<taffy::style::Dimension> for DefiniteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::Dimension {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::style::Dimension {
         match self {
-            DefiniteLength::Absolute(length) => length.to_taffy(rem_size, scale_factor),
+            DefiniteLength::Absolute(length) => length.to_taffy(rem_size, grid),
             DefiniteLength::Fraction(fraction) => taffy::style::Dimension::percent(*fraction),
         }
     }
 }
 
 impl ToTaffy<taffy::style::LengthPercentage> for AbsoluteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::LengthPercentage {
-        taffy::style::LengthPercentage::length(self.to_taffy(rem_size, scale_factor))
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::style::LengthPercentage {
+        taffy::style::LengthPercentage::length(self.to_taffy(rem_size, grid))
     }
 }
 
 impl ToTaffy<taffy::style::LengthPercentageAuto> for AbsoluteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::LengthPercentageAuto {
-        taffy::style::LengthPercentageAuto::length(self.to_taffy(rem_size, scale_factor))
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::style::LengthPercentageAuto {
+        taffy::style::LengthPercentageAuto::length(self.to_taffy(rem_size, grid))
     }
 }
 
 impl ToTaffy<taffy::style::Dimension> for AbsoluteLength {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::Dimension {
-        taffy::style::Dimension::length(self.to_taffy(rem_size, scale_factor))
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> taffy::style::Dimension {
+        taffy::style::Dimension::length(self.to_taffy(rem_size, grid))
     }
 }
 
@@ -1016,10 +1058,10 @@ impl<T, U> ToTaffy<TaffySize<U>> for Size<T>
 where
     T: ToTaffy<U> + Clone + Debug + Default + PartialEq,
 {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> TaffySize<U> {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> TaffySize<U> {
         TaffySize {
-            width: self.width.to_taffy(rem_size, scale_factor),
-            height: self.height.to_taffy(rem_size, scale_factor),
+            width: self.width.to_taffy(rem_size, grid),
+            height: self.height.to_taffy(rem_size, grid),
         }
     }
 }
@@ -1028,12 +1070,12 @@ impl<T, U> ToTaffy<TaffyRect<U>> for Edges<T>
 where
     T: ToTaffy<U> + Clone + Debug + Default + PartialEq,
 {
-    fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> TaffyRect<U> {
+    fn to_taffy(&self, rem_size: Pixels, grid: Grid) -> TaffyRect<U> {
         TaffyRect {
-            top: self.top.to_taffy(rem_size, scale_factor),
-            right: self.right.to_taffy(rem_size, scale_factor),
-            bottom: self.bottom.to_taffy(rem_size, scale_factor),
-            left: self.left.to_taffy(rem_size, scale_factor),
+            top: self.top.to_taffy(rem_size, grid),
+            right: self.right.to_taffy(rem_size, grid),
+            bottom: self.bottom.to_taffy(rem_size, grid),
+            left: self.left.to_taffy(rem_size, grid),
         }
     }
 }
