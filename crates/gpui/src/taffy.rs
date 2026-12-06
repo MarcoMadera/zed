@@ -291,7 +291,7 @@ impl TaffyLayoutEngine {
     {
         let id = self.acquire_node(scope, style, rem_size, scale_factor, &[]);
         self.measure_pixel_snapping
-            .insert(id, style.pixel_snap.unwrap_or(true));
+            .insert(LayoutId::from(id), style.pixel_snap.unwrap_or(true));
         let key_id = node_key(id);
         // A measure that measures the same as the node's previous one keeps the sizes
         // Taffy cached from it; any other must invalidate them. Updating a same-type
