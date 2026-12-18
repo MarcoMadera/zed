@@ -295,6 +295,8 @@ struct ListItemSummary {
     height: Pixels,
     has_focus_handles: bool,
     has_unknown_height: bool,
+    /// Items with neither a measured height nor a hint (`estimated_scroll_metrics`).
+    unknown_heights: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -802,6 +804,57 @@ impl ListState {
         self.0.borrow().last_layout_bounds.unwrap_or_default()
     }
 
+    /// Changes how much is laid out beyond the visible area (see `new`).
+    /// Dragging a scrollbar's thumb lands somewhere new every frame, where
+    /// laying out items nobody sees is most of the frame; with none, only
+    /// the visible items are laid out.
+    pub fn set_overdraw(&self, overdraw: Pixels) {
+        self.0.borrow_mut().overdraw = overdraw;
+    }
+
+    /// (scroll offset, content height, viewport height) for a scrollbar.
+    /// Only items that have been on screen are measured, so every other one
+    /// without a size hint counts at the average known height.
+    pub fn estimated_scroll_metrics(&self) -> (Pixels, Pixels, Pixels) {
+        let state = self.0.borrow();
+        let bounds = state.last_layout_bounds.unwrap_or_default();
+        let padding = state.last_padding.unwrap_or_default();
+        let total = state.items.summary();
+        let average = state.average_item_height();
+        let top = state.logical_scroll_top();
+        let mut cursor = state.items.cursor::<ListItemSummary>(());
+        let before: ListItemSummary = cursor.summary(&Count(top.item_ix), Bias::Right);
+        let offset = before.height + average * before.unknown_heights as f32 + top.offset_in_item;
+        let content =
+            total.height + average * total.unknown_heights as f32 + padding.top + padding.bottom;
+        (offset, content, bounds.size.height)
+    }
+
+    /// Scrolls so the estimated `offset` (see `estimated_scroll_metrics`) is
+    /// at the top of the viewport.
+    pub fn scroll_to_estimated_offset(&self, offset: Pixels) {
+        let top = {
+            let state = self.0.borrow();
+            let average = state.average_item_height();
+            let count = state.items.summary().count;
+            let mut y = px(0.);
+            let mut top = ListOffset::default();
+            for (ix, item) in state.items.iter().enumerate() {
+                let height = item.size().map_or(average, |size| size.height);
+                if y + height > offset || ix + 1 == count {
+                    top = ListOffset {
+                        item_ix: ix,
+                        offset_in_item: (offset - y).max(px(0.)).min(height),
+                    };
+                    break;
+                }
+                y += height;
+            }
+            top
+        };
+        self.scroll_to(top);
+    }
+
     /// Returns whether the item is entirely above the viewport, or `None` if
     /// the list has not measured enough layout to know.
     ///
@@ -844,6 +897,16 @@ impl ListState {
 }
 
 impl StateInner {
+    fn average_item_height(&self) -> Pixels {
+        let total = self.items.summary();
+        let known = total.count - total.unknown_heights;
+        if known == 0 {
+            px(24.)
+        } else {
+            total.height / known as f32
+        }
+    }
+
     fn max_scroll_offset(&self) -> Pixels {
         let bounds = self.last_layout_bounds.unwrap_or_default();
         let height = self
@@ -1683,6 +1746,7 @@ impl sum_tree::Item for ListItem {
                 },
                 has_focus_handles: focus_handle.is_some(),
                 has_unknown_height: size_hint.is_none(),
+                unknown_heights: usize::from(size_hint.is_none()),
             },
             ListItem::Measured {
                 size, focus_handle, ..
@@ -1693,6 +1757,7 @@ impl sum_tree::Item for ListItem {
                 height: size.height,
                 has_focus_handles: focus_handle.is_some(),
                 has_unknown_height: false,
+                unknown_heights: 0,
             },
         }
     }
@@ -1710,6 +1775,7 @@ impl sum_tree::ContextLessSummary for ListItemSummary {
         self.height += summary.height;
         self.has_focus_handles |= summary.has_focus_handles;
         self.has_unknown_height |= summary.has_unknown_height;
+        self.unknown_heights += summary.unknown_heights;
     }
 }
 
