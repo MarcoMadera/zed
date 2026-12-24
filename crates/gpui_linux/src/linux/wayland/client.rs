@@ -1541,7 +1541,12 @@ impl WaylandConnection {
         }
 
         let client_state = self.0.borrow();
-        let active_window = client_state.keyboard_focused_window.as_ref();
+        // Only a toplevel can be exported. Asked for any other surface, a layer surface
+        // included, the compositor ends the connection.
+        let active_window = client_state
+            .keyboard_focused_window
+            .as_ref()
+            .filter(|window| window.toplevel().is_some());
         inner(active_window.map(|aw| aw.surface()))
     }
 }

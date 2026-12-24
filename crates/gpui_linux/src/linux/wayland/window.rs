@@ -41,7 +41,7 @@ use gpui::{
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
     WindowKind, WindowParams, WindowVisibility,
-    layer_shell::{Anchor, KeyboardInteractivity, LayerShellNotSupportedError},
+    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
 };
@@ -508,6 +508,19 @@ impl WaylandSurfaceState {
                 f32::from(margin.2) as i32,
                 f32::from(margin.3) as i32,
             );
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_layer(&self, layer: Layer) -> bool {
+        // Asking an older layer shell for it is a protocol error.
+        if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) =
+            self
+            && layer_surface.version() >= zwlr_layer_surface_v1::REQ_SET_LAYER_SINCE
+        {
+            layer_surface.set_layer(super::layer_shell::wayland_layer(layer));
             true
         } else {
             false
@@ -2213,6 +2226,15 @@ impl PlatformWindow for WaylandWindow {
     fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
         let state = self.borrow();
         if state.surface_state.set_layer_margin(margin) {
+            // Commit to apply it immediately, otherwise it only takes effect
+            // on the next frame.
+            state.surface.commit();
+        }
+    }
+
+    fn set_layer(&self, layer: Layer) {
+        let state = self.borrow();
+        if state.surface_state.set_layer(layer) {
             // Commit to apply it immediately, otherwise it only takes effect
             // on the next frame.
             state.surface.commit();

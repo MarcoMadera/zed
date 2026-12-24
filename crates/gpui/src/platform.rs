@@ -1478,6 +1478,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_layer_margin(&self, _margin: (Pixels, Pixels, Pixels, Pixels)) {}
     #[cfg(all(target_os = "linux", feature = "wayland"))]
+    fn set_layer(&self, _layer: layer_shell::Layer) {}
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_keyboard_interactivity(&self, _interactivity: layer_shell::KeyboardInteractivity) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
     fn window_decorations(&self) -> Decorations {

@@ -2892,6 +2892,13 @@ impl Window {
         self.platform_window.set_layer_margin(margin);
     }
 
+    /// Move a layer-shell surface to another layer. Does nothing where the compositor's
+    /// layer shell is too old for it. (Wayland layer-shell windows only)
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub fn set_layer(&self, layer: crate::layer_shell::Layer) {
+        self.platform_window.set_layer(layer);
+    }
+
     /// Set how keyboard events are delivered to a layer-shell surface.
     /// (Wayland layer-shell windows only)
     #[cfg(all(target_os = "linux", feature = "wayland"))]
