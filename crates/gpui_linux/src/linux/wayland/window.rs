@@ -1892,12 +1892,16 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        self.borrow()
-            .client
-            .get_client()
-            .borrow()
-            .mouse_location
-            .unwrap_or_default()
+        let client = self.borrow().client.get_client();
+        let client = client.borrow();
+        // Wayland only tells where the pointer is to the window under it. For any other it is
+        // outside, never at the origin, which would hover what is in the top left corner.
+        client
+            .mouse_focused_window
+            .as_ref()
+            .filter(|window| window.ptr_eq(&self.0))
+            .and(client.mouse_location)
+            .unwrap_or(Point::new(px(-1.0), px(-1.0)))
     }
 
     fn modifiers(&self) -> Modifiers {
