@@ -169,6 +169,12 @@ impl PlatformTextSystem for CosmicTextSystem {
         self.0.write().add_fonts(fonts)
     }
 
+    fn set_system_font(&self, name: &str) {
+        let mut state = self.0.write();
+        state.system_font_fallback = name.to_owned();
+        state.font_ids_by_family_cache.clear();
+    }
+
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
         self.0.write().missing_glyph_sink = sink;
     }
@@ -1334,6 +1340,21 @@ mod tests {
             assert_ne!(installed, original_fallback);
             assert_eq!(text_system.resolve_font(requested), installed);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_system_font_can_be_chosen() -> Result<()> {
+        let text_system = text_system()?;
+        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        let face = |family: &'static str| -> Result<_> {
+            let font_id = text_system.font_id(&gpui::font(family))?;
+            Ok(text_system.0.read().loaded_font(font_id).font.id())
+        };
+        assert_eq!(face(".SystemUIFont")?, face("IBM Plex Sans")?);
+
+        text_system.set_system_font("Lilex");
+        assert_eq!(face(".SystemUIFont")?, face("Lilex")?);
         Ok(())
     }
 

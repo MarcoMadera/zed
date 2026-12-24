@@ -301,10 +301,22 @@ impl TextSystem {
     /// Layouts already in progress may complete against the previous font set.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.platform_text_system.add_fonts(fonts)?;
+        self.invalidate_fonts();
+        Ok(())
+    }
+
+    /// Makes `.SystemUIFont`, the font of text that names none, the family `name`.
+    ///
+    /// Does nothing on macOS and Windows, which have a system font of their own.
+    pub fn set_system_font(&self, name: &str) {
+        self.platform_text_system.set_system_font(name);
+        self.invalidate_fonts();
+    }
+
+    fn invalidate_fonts(&self) {
         self.font_ids_by_font.write().clear();
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
-        Ok(())
     }
 
     /// Takes the receiver for missing-glyph reports.
