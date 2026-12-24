@@ -2884,6 +2884,25 @@ impl Window {
         self.platform_window.set_exclusive_edge(edge);
     }
 
+    /// Set the margins between a layer-shell surface and its anchor point(s), which moves
+    /// the surface. In CSS order: top, right, bottom, left; the margin of an edge the
+    /// surface isn't anchored to has no effect. (Wayland layer-shell windows only)
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
+        self.platform_window.set_layer_margin(margin);
+    }
+
+    /// Set how keyboard events are delivered to a layer-shell surface.
+    /// (Wayland layer-shell windows only)
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub fn set_keyboard_interactivity(
+        &self,
+        interactivity: crate::layer_shell::KeyboardInteractivity,
+    ) {
+        self.platform_window
+            .set_keyboard_interactivity(interactivity);
+    }
+
     /// Start an interactive window resize operation if this window is resizable.
     pub fn start_window_resize(&self, edge: ResizeEdge) {
         if self.is_resizable {
