@@ -433,6 +433,9 @@ impl CosmicTextSystemState {
             // glyph.
             if font.as_swash().charmap().map('m') == 0
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
+                // KaTeX's symbol faces (Size1-4, AMS, Caligraphic, Script) have no
+                // lowercase letters.
+                && !postscript_name.starts_with("KaTeX_")
             {
                 continue;
             };

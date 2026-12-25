@@ -313,8 +313,11 @@ impl AppleTextSystemState {
                 // but we need to be able to load it for rendering Windows icons in
                 // the Storybook (on macOS).
                 let is_segoe_fluent_icons = font.full_name() == "Segoe Fluent Icons";
+                // KaTeX's symbol faces (Size1-4, AMS, Caligraphic, Script) have no
+                // lowercase letters.
+                let is_katex = font.full_name().starts_with("KaTeX_");
 
-                if !has_m_glyph && !is_segoe_fluent_icons {
+                if !has_m_glyph && !is_segoe_fluent_icons && !is_katex {
                     // I spent far too long trying to track down why a font missing the 'm'
                     // character wasn't loading. This log statement will hopefully save
                     // someone else from suffering the same fate.
