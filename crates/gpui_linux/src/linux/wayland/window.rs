@@ -35,7 +35,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
-    AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
+    AnyWindowHandle, Bounds, Capslock, Corners, Decorations, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
@@ -608,6 +608,7 @@ impl WaylandWindowState {
         compositor_gpu: Option<CompositorGpuHint>,
         options: WindowParams,
         parent: Option<WaylandWindowStatePtr>,
+        scale: f32,
     ) -> anyhow::Result<Self> {
         let renderer = {
             let raw_window = RawWindow {
@@ -620,10 +621,7 @@ impl WaylandWindowState {
                     .cast::<c_void>(),
             };
             let config = WgpuSurfaceConfig {
-                size: Size {
-                    width: DevicePixels(f32::from(options.bounds.size.width) as i32),
-                    height: DevicePixels(f32::from(options.bounds.size.height) as i32),
-                },
+                size: options.bounds.size.to_device_pixels(scale),
                 transparent: true,
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
@@ -662,7 +660,7 @@ impl WaylandWindowState {
             display: None,
             renderer: Some(renderer),
             bounds: options.bounds,
-            scale: 1.0,
+            scale,
             input_handler: None,
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
@@ -890,6 +888,7 @@ impl WaylandWindow {
         parent: Option<WaylandWindowStatePtr>,
         popup_grab: Option<(u32, wl_seat::WlSeat)>,
         target_output: Option<wl_output::WlOutput>,
+        scale: f32,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let surface = globals.compositor.create_surface(&globals.qh, ());
         let surface_state = WaylandSurfaceState::new(
@@ -909,6 +908,14 @@ impl WaylandWindow {
             .viewporter
             .as_ref()
             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
+        // Set again only as the size or scale changes, which neither may.
+        let (width, height) = (
+            f32::from(params.bounds.size.width) as i32,
+            f32::from(params.bounds.size.height) as i32,
+        );
+        if let Some(viewport) = viewport.as_ref().filter(|_| width > 0 && height > 0) {
+            viewport.set_destination(width, height);
+        }
 
         let frame_ping = globals.frame_ping.clone();
         let this = Self(WaylandWindowStatePtr {
@@ -924,6 +931,7 @@ impl WaylandWindow {
                 compositor_gpu,
                 params,
                 parent,
+                scale,
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
@@ -944,6 +952,13 @@ impl WaylandWindowStatePtr {
 
     pub fn surface(&self) -> wl_surface::WlSurface {
         self.state.borrow().surface.clone()
+    }
+
+    /// The output this window is on, when it is on one alone.
+    pub fn only_output(&self) -> Option<ObjectId> {
+        let state = self.state.borrow();
+        let mut outputs = state.outputs.keys();
+        outputs.next().filter(|_| outputs.len() == 0).cloned()
     }
 
     pub fn toplevel(&self) -> Option<xdg_toplevel::XdgToplevel> {

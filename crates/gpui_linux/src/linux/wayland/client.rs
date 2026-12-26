@@ -357,7 +357,30 @@ pub struct Output {
     pub refresh_interval: Option<Duration>,
 }
 
+/// The fractional scales the compositor has given windows. It may give a new window its own only
+/// once the first frame is on screen, so that frame is drawn at the scale expected from these.
+#[derive(Default)]
+struct KnownScales {
+    by_output: HashMap<ObjectId, f32>,
+    last: Option<f32>,
+}
+
+impl WaylandClientState {
+    /// The scale a window opening on `output`, or where the compositor chooses, will likely have.
+    fn expected_scale(&self, output: Option<&wl_output::WlOutput>) -> f32 {
+        // Only a viewport shows a buffer drawn at a fractional scale at its right size.
+        if self.globals.fractional_scale_manager.is_none() || self.globals.viewporter.is_none() {
+            return 1.0;
+        }
+        output
+            .and_then(|output| self.known_scales.by_output.get(&output.id()).copied())
+            .or(self.known_scales.last)
+            .unwrap_or(1.0)
+    }
+}
+
 pub(crate) struct WaylandClientState {
+    known_scales: KnownScales,
     serial_tracker: SerialTracker,
     globals: Globals,
     pub gpu_context: GpuContext,
@@ -1063,6 +1086,7 @@ impl WaylandConnection {
         let cursor = Cursor::new(&conn, &globals, 24);
 
         let state = Rc::new(RefCell::new(WaylandClientState {
+            known_scales: KnownScales::default(),
             serial_tracker: SerialTracker::new(),
             globals,
             gpu_context,
@@ -1350,6 +1374,7 @@ impl WaylandConnection {
 
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
+        let scale = state.expected_scale(target_output.as_ref());
 
         let (window, surface_id) = WaylandWindow::new(
             handle,
@@ -1362,6 +1387,7 @@ impl WaylandConnection {
             parent,
             popup_grab,
             target_output,
+            scale,
         )?;
 
         if window.0.toplevel().is_some() {
@@ -1667,6 +1693,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                     return;
                 };
                 let was_complete = state.outputs.remove(&id).is_some();
+                state.known_scales.by_output.remove(&id);
                 state.in_progress_outputs.remove(&id);
                 if let Some(output) = state.wl_outputs.remove(&id)
                     && output.version() >= wl_output::REQ_RELEASE_SINCE
@@ -2836,6 +2863,13 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ObjectId> for Wayland
             return;
         };
 
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = &event {
+            let scale = *scale as f32 / 120.0;
+            state.known_scales.last = Some(scale);
+            if let Some(output) = window.only_output() {
+                state.known_scales.by_output.insert(output, scale);
+            }
+        }
         drop(state);
         window.handle_fractional_scale_event(event);
     }
