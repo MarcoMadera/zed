@@ -44,7 +44,6 @@ struct DirectWriteComponents {
     in_memory_loader: IDWriteInMemoryFontFileLoader,
     builder: IDWriteFontSetBuilder1,
     text_renderer: TextRendererWrapper,
-    system_ui_font_name: SharedString,
     system_subpixel_rendering: bool,
 }
 
@@ -61,6 +60,7 @@ impl Drop for DirectWriteComponents {
 struct DirectWriteState {
     system_font_collection: IDWriteFontCollection1,
     custom_font_collection: IDWriteFontCollection1,
+    system_ui_font_name: SharedString,
     fonts: Vec<FontInfo>,
     font_to_font_id: HashMap<Font, FontId>,
     font_info_cache: HashMap<usize, FontId>,
@@ -82,14 +82,12 @@ impl DirectWriteTextSystem {
         let text_renderer = TextRendererWrapper::new(locale.clone());
 
         let system_subpixel_rendering = get_system_subpixel_rendering();
-        let system_ui_font_name = get_system_ui_font_name();
         let components = DirectWriteComponents {
             locale,
             factory,
             in_memory_loader,
             builder,
             text_renderer,
-            system_ui_font_name,
             system_subpixel_rendering,
         };
 
@@ -112,6 +110,7 @@ impl DirectWriteTextSystem {
             state: RwLock::new(DirectWriteState {
                 system_font_collection,
                 custom_font_collection,
+                system_ui_font_name: get_system_ui_font_name(),
                 fonts: Vec::new(),
                 font_to_font_id: HashMap::default(),
                 font_info_cache: HashMap::default(),
@@ -124,6 +123,12 @@ impl DirectWriteTextSystem {
 impl PlatformTextSystem for DirectWriteTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.state.write().add_fonts(&self.components, fonts)
+    }
+
+    fn set_system_font(&self, name: &str) {
+        let mut state = self.state.write();
+        state.system_ui_font_name = SharedString::from(name.to_owned());
+        state.font_to_font_id.clear();
     }
 
     fn all_font_names(&self) -> Vec<String> {
@@ -213,7 +218,7 @@ impl DirectWriteState {
                         font_collection,
                         &components.factory,
                         &this.system_font_collection,
-                        &components.system_ui_font_name,
+                        &this.system_ui_font_name,
                     )
                 })?;
 
@@ -1803,6 +1808,16 @@ mod tests {
     use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+    #[test]
+    fn the_system_font_can_be_chosen() -> Result<()> {
+        let text_system = DirectWriteTextSystem::new()?;
+        text_system.set_system_font("Consolas");
+        let font_id = text_system.font_id(&Font::default())?;
+        let state = text_system.state.read();
+        assert_eq!(state.fonts[font_id.0].font_family_h.to_string(), "Consolas");
+        Ok(())
+    }
 
     #[test]
     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {

@@ -306,8 +306,6 @@ impl TextSystem {
     }
 
     /// Makes `.SystemUIFont`, the font of text that names none, the family `name`.
-    ///
-    /// Does nothing on macOS and Windows, which have a system font of their own.
     pub fn set_system_font(&self, name: &str) {
         self.platform_text_system.set_system_font(name);
         self.invalidate_fonts();

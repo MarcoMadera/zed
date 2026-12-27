@@ -72,6 +72,7 @@ struct FontKey {
 struct AppleTextSystemState {
     memory_source: MemSource,
     system_source: SystemSource,
+    system_font: String,
     fonts: Vec<FontKitFont>,
     font_selections: HashMap<Font, FontId>,
     font_ids_by_postscript_name: HashMap<String, FontId>,
@@ -85,6 +86,7 @@ impl AppleTextSystem {
         Self(RwLock::new(AppleTextSystemState {
             memory_source: MemSource::empty(),
             system_source: SystemSource::new(),
+            system_font: ".AppleSystemUIFont".to_owned(),
             fonts: Vec::new(),
             font_selections: HashMap::default(),
             font_ids_by_postscript_name: HashMap::default(),
@@ -103,6 +105,13 @@ impl Default for AppleTextSystem {
 impl PlatformTextSystem for AppleTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.0.write().add_fonts(fonts)
+    }
+
+    fn set_system_font(&self, name: &str) {
+        let mut state = self.0.write();
+        state.system_font = name.to_owned();
+        state.font_selections.clear();
+        state.font_ids_by_font_key.clear();
     }
 
     fn all_font_names(&self) -> Vec<String> {
@@ -287,7 +296,7 @@ impl AppleTextSystemState {
         features: &FontFeatures,
         fallbacks: Option<&FontFallbacks>,
     ) -> Result<SmallVec<[FontId; 4]>> {
-        let name = gpui::font_name_with_fallbacks(name, ".AppleSystemUIFont");
+        let name = gpui::font_name_with_fallbacks(name, &self.system_font);
 
         let mut font_ids = SmallVec::new();
         let mut postscript_names_seen = HashSet::default();
@@ -931,6 +940,21 @@ mod tests {
         // Runs of different fonts that both fall back to Geeza Pro for Arabic.
         assert_eq!(glyphs("لا", &[(helvetica, 4)]).len(), 1, "لا as one run");
         assert_eq!(glyphs("لا", &[(helvetica, 2), (times, 2)]).len(), 2);
+    }
+
+    #[test]
+    fn the_system_font_can_be_chosen() {
+        let fonts = AppleTextSystem::new();
+        let face = |family: &'static str| {
+            let font_id = fonts.font_id(&font(family)).unwrap();
+            fonts.0.read().postscript_names_by_font_id[&font_id].clone()
+        };
+        let apple = face(".AppleSystemUIFont");
+        assert_eq!(face(".SystemUIFont"), apple);
+
+        fonts.set_system_font("Helvetica");
+        assert_eq!(face(".SystemUIFont"), face("Helvetica"));
+        assert_eq!(face(".AppleSystemUIFont"), apple);
     }
 
     #[test]
