@@ -13,7 +13,14 @@ use windows::{
     Win32::{
         Foundation::*,
         Globalization::GetUserDefaultLocaleName,
-        Graphics::{DirectWrite::*, Gdi::LOGFONTW},
+        Graphics::{
+            Direct2D::Common::{
+                D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN, D2D1_FIGURE_END, D2D1_FILL_MODE,
+                D2D1_PATH_SEGMENT, ID2D1SimplifiedGeometrySink, ID2D1SimplifiedGeometrySink_Impl,
+            },
+            DirectWrite::*,
+            Gdi::LOGFONTW,
+        },
         System::SystemServices::LOCALE_NAME_MAX_LENGTH,
         UI::WindowsAndMessaging::*,
     },
@@ -120,7 +127,70 @@ impl DirectWriteTextSystem {
     }
 }
 
+/// Collects a glyph's outline from DirectWrite, whose y goes down.
+#[implement(ID2D1SimplifiedGeometrySink)]
+struct GlyphOutlineSink {
+    commands: std::rc::Rc<std::cell::RefCell<Vec<GlyphOutlineCommand>>>,
+}
+
+#[allow(non_snake_case)]
+impl ID2D1SimplifiedGeometrySink_Impl for GlyphOutlineSink_Impl {
+    fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
+
+    fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
+
+    fn BeginFigure(&self, start: &Vector2, _: D2D1_FIGURE_BEGIN) {
+        self.commands
+            .borrow_mut()
+            .push(GlyphOutlineCommand::MoveTo([start.X, -start.Y]));
+    }
+
+    fn AddLines(&self, points: *const Vector2, count: u32) {
+        // SAFETY: DirectWrite passes `count` points.
+        let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
+        self.commands
+            .borrow_mut()
+            .extend(points.iter().map(|to| GlyphOutlineCommand::LineTo([to.X, -to.Y])));
+    }
+
+    fn AddBeziers(&self, beziers: *const D2D1_BEZIER_SEGMENT, count: u32) {
+        // SAFETY: DirectWrite passes `count` curves.
+        let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
+        self.commands.borrow_mut().extend(beziers.iter().map(|curve| {
+            GlyphOutlineCommand::CubicTo(
+                [curve.point1.X, -curve.point1.Y],
+                [curve.point2.X, -curve.point2.Y],
+                [curve.point3.X, -curve.point3.Y],
+            )
+        }));
+    }
+
+    fn EndFigure(&self, _: D2D1_FIGURE_END) {
+        self.commands.borrow_mut().push(GlyphOutlineCommand::Close);
+    }
+
+    fn Close(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
 impl PlatformTextSystem for DirectWriteTextSystem {
+    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCommand>> {
+        let state = self.state.read();
+        let face = &state.fonts.get(font_id.0)?.font_face;
+        let glyph = u16::try_from(glyph_id.0).ok()?;
+        let commands = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink: ID2D1SimplifiedGeometrySink = GlyphOutlineSink { commands: commands.clone() }.into();
+        // SAFETY: the glyph and the sink outlive the call, which takes one glyph.
+        unsafe {
+            let mut metrics = std::mem::zeroed();
+            face.GetMetrics(&mut metrics);
+            let size = metrics.Base.designUnitsPerEm as f32;
+            face.GetGlyphRunOutline(size, &glyph, None, None, 1, false, false, &sink).ok()?;
+        }
+        Some(commands.take())
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.state.write().add_fonts(&self.components, fonts)
     }

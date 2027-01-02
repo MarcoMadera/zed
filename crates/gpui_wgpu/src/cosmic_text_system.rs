@@ -6,7 +6,7 @@ use cosmic_text::{
 };
 use gpui::{
     Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
-    FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
+    FontMetrics, FontRun, GlyphId, GlyphOutlineCommand, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
     PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph,
     ShapedRun, SharedString, Size, TextRenderingMode, point, size,
 };
@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
-    zeno::{Format, Vector},
+    zeno::{Command, Format, PathData, Vector},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -165,6 +165,28 @@ impl CosmicTextSystem {
 }
 
 impl PlatformTextSystem for CosmicTextSystem {
+    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCommand>> {
+        let state = self.0.read();
+        let font = &state.loaded_fonts.get(font_id.0)?.font;
+        let mut context = ScaleContext::new();
+        // Without a size the outline comes in font units.
+        let outline = context
+            .builder(font.as_swash())
+            .build()
+            .scale_outline(u16::try_from(glyph_id.0).ok()?)?;
+        let at = |to: Vector| [to.x, to.y];
+        let commands = outline.path().commands().map(|command| match command {
+            Command::MoveTo(to) => GlyphOutlineCommand::MoveTo(at(to)),
+            Command::LineTo(to) => GlyphOutlineCommand::LineTo(at(to)),
+            Command::QuadTo(control, to) => GlyphOutlineCommand::QuadTo(at(control), at(to)),
+            Command::CurveTo(first, second, to) => {
+                GlyphOutlineCommand::CubicTo(at(first), at(second), at(to))
+            }
+            Command::Close => GlyphOutlineCommand::Close,
+        });
+        Some(commands.collect())
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.0.write().add_fonts(fonts)
     }

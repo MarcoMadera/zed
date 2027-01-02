@@ -474,6 +474,12 @@ impl TextSystem {
         self.read_metrics(font_id, |metrics| metrics.units_per_em)
     }
 
+    /// A glyph's outline, to draw text as a path: GPUI paints glyphs upright
+    /// only. `None` for a glyph that is a picture, as a colored emoji's.
+    pub fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCommand>> {
+        self.platform_text_system.glyph_outline(font_id, glyph_id)
+    }
+
     /// Get the height of a capital letter in the given font and size.
     pub fn cap_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
         self.read_metrics(font_id, |metrics| metrics.cap_height(font_size))
@@ -638,6 +644,22 @@ impl TextSystem {
             );
         })
     }
+}
+
+/// One step of a glyph's outline ([`TextSystem::glyph_outline`]), in font
+/// units, y up. Curves name their control points first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GlyphOutlineCommand {
+    /// A contour starts here.
+    MoveTo([f32; 2]),
+    /// A line to here.
+    LineTo([f32; 2]),
+    /// A quadratic curve.
+    QuadTo([f32; 2], [f32; 2]),
+    /// A cubic curve.
+    CubicTo([f32; 2], [f32; 2], [f32; 2]),
+    /// The contour ends where it started.
+    Close,
 }
 
 /// The GPUI text layout subsystem.

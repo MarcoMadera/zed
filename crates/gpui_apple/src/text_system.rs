@@ -28,18 +28,20 @@ use font_kit::{
     handle::Handle,
     hinting::HintingOptions,
     metrics::Metrics,
+    outline::OutlineSink,
     properties::{Style as FontkitStyle, Weight as FontkitWeight},
     source::SystemSource,
     sources::mem::MemSource,
 };
 use gpui::{
     Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
-    FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams,
+    FontStyle, FontWeight, GlyphId, GlyphOutlineCommand, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams,
     Result, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode,
     point, px, size, swap_rgba_pa_to_bgra,
 };
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use pathfinder_geometry::{
+    line_segment::LineSegment2F,
     rect::{RectF, RectI},
     transform2d::Transform2F,
     vector::Vector2F,
@@ -102,7 +104,51 @@ impl Default for AppleTextSystem {
     }
 }
 
+/// Collects a glyph's outline from font-kit.
+struct GlyphOutlineSink(Vec<GlyphOutlineCommand>);
+
+impl OutlineSink for GlyphOutlineSink {
+    fn move_to(&mut self, to: Vector2F) {
+        self.0.push(GlyphOutlineCommand::MoveTo([to.x(), to.y()]));
+    }
+
+    fn line_to(&mut self, to: Vector2F) {
+        self.0.push(GlyphOutlineCommand::LineTo([to.x(), to.y()]));
+    }
+
+    fn quadratic_curve_to(&mut self, control: Vector2F, to: Vector2F) {
+        self.0.push(GlyphOutlineCommand::QuadTo(
+            [control.x(), control.y()],
+            [to.x(), to.y()],
+        ));
+    }
+
+    fn cubic_curve_to(&mut self, control: LineSegment2F, to: Vector2F) {
+        let (first, second) = (control.from(), control.to());
+        self.0.push(GlyphOutlineCommand::CubicTo(
+            [first.x(), first.y()],
+            [second.x(), second.y()],
+            [to.x(), to.y()],
+        ));
+    }
+
+    fn close(&mut self) {
+        self.0.push(GlyphOutlineCommand::Close);
+    }
+}
+
 impl PlatformTextSystem for AppleTextSystem {
+    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCommand>> {
+        let state = self.0.read();
+        let mut sink = GlyphOutlineSink(Vec::new());
+        state
+            .fonts
+            .get(font_id.0)?
+            .outline(glyph_id.0, HintingOptions::None, &mut sink)
+            .ok()?;
+        Some(sink.0)
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.0.write().add_fonts(fonts)
     }
